@@ -1,0 +1,79 @@
+name: macOS Sequoia Runner (Batch + Artifacts)
+
+on:
+  workflow_dispatch:
+    inputs:
+      keep_alive_minutes:
+        description: "Thời gian giữ phiên nếu cần debug (phút, 0 để chạy xong tắt ngay)"
+        required: true
+        default: "0"
+      commands:
+        description: "Lệnh cần chạy trên macOS (mỗi dòng 1 lệnh)"
+        required: true
+        default: |
+          sw_vers
+          uname -m
+          ls -la
+
+permissions:
+  contents: read
+
+jobs:
+  macos-run:
+    runs-on: macos-15
+    timeout-minutes: 120
+
+    env:
+      KEEP_ALIVE_MINUTES: ${{ inputs.keep_alive_minutes }}
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Chạy tác vụ trên macOS
+        id: work
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/mac_out
+          {
+            echo "=== System Info ==="
+            sw_vers || true
+            uname -a || true
+            echo "=== Run Commands ==="
+          } | tee /tmp/mac_out/report.txt
+
+          while IFS= read -r cmd; do
+            cmd_trimmed="$(echo "$cmd" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+            [ -z "$cmd_trimmed" ] && continue
+            echo "$ $cmd_trimmed" | tee -a /tmp/mac_out/report.txt
+            bash -lc "$cmd_trimmed" 2>&1 | tee -a /tmp/mac_out/report.txt
+          done <<< "${{ inputs.commands }}"
+
+      - name: Giữ phiên ngắn (tùy chọn)
+        if: ${{ inputs.keep_alive_minutes != '0' }}
+        shell: bash
+        run: |
+          MAX_SEC=$((KEEP_ALIVE_MINUTES * 60))
+          ELAPSED=0
+          while [ "${ELAPSED}" -lt "${MAX_SEC}" ]; do
+            sleep 60
+            ELAPSED=$((ELAPSED + 60))
+            echo "[keepalive] ${ELAPSED}s / ${MAX_SEC}s"
+          done
+
+      - name: Đóng gói log và kết quả
+        if: always()
+        shell: bash
+        run: |
+          mkdir -p artifact_out
+          cp -f /tmp/mac_out/report.txt artifact_out/ 2>/dev/null || true
+          ls -la artifact_out || true
+
+      - name: Upload Artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-15-output-${{ github.run_id }}
+          path: artifact_out/
+          if-no-files-found: ignore
